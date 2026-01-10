@@ -39,7 +39,7 @@ app.add_middleware(
          
 
         # OOS frontend and services
-        "http:///bleu-oos-rouge.vercel.app",  # oos frontend
+        "http://bleu-oos-rouge.vercel.app",  # oos frontend
         
         "http://delivery-service-6zhu.onrender.com",  # oos delivery microservice
         
