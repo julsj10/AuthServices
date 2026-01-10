@@ -21,7 +21,7 @@ app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://bleu-ums-zeta.vercel.app/", # ums frontend
+        "http://bleu-ums-zeta.vercel.app", # ums frontend
 
         # IMS frontend and services
         "http://bleu-ims-beta.vercel.app",  # ims frontend
