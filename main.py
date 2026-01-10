@@ -22,58 +22,56 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         # SUSUNTUKIN Q GOMALAW
-        "http://192.168.100.14:4002", # ums frontend
-        "http://localhost:4002",  # ums frontend
-        "http://127.0.0.1:4002",  # ums frontend (added to fix loading issue)
+        "http://bleu-ums-zeta.vercel.app", # ums frontend
+        "http://bleu-ums-zeta.vercel.app",  # ums frontend
+        "http://bleu-ums-zeta.vercel.app",  # ums frontend (added to fix loading issue)
 
         # IMS frontend and services
-        "http://localhost:3000",  # ims frontend
-        "http://192.168.100.14:3000",  # ims frontend (local network)
-        "http://127.0.0.1:8001",  # ims products microservice
-        "http://localhost:8001", 
-        "http://127.0.0.1:8002",  # ims stock microservice
-        "http://localhost:8002",  
-        "http://127.0.0.1:8003",  # ims restock microservice
-        "http://localhost:8003", 
-        "http://127.0.0.1:8004",  # ims recipe microservice
-        "http://localhost:8004", 
-        "http://127.0.0.1:8005",  # ims waste microservice
-        "http://localhost:8005", 
-        "http://127.0.0.1:8006",  # ims blockchain
-        "http://localhost:8006", 
+        "http://bleu-ims-beta.vercel.app",  # ims frontend
+        "http://bleu-ims-beta.vercel.app",  # ims frontend (local network)
+        "http://ims-productservices.onrender.com",  # ims products microservice
+        "http://ims-productservices.onrender.com", 
+        "http://bleu-stockservices.onrender.com",  # ims stock microservice
+        "http://bleu-stockservices.onrender.com",  
+        "http://ims-restockservices.onrender.com",  # ims restock microservice
+        "http://ims-restockservices.onrender.com", 
+        "http://ims-recipeservices.onrender.com",  # ims recipe microservice
+        "http://ims-recipeservices.onrender.com", 
+        "http://wasteservices.onrender.com",  # ims waste microservice
+        "http://wasteservices.onrender.com", 
+        "http://ims-blockchain.onrender.com",  # ims blockchain
+        "http://ims-blockchain.onrender.com", 
 
         # OOS frontend and services
-        "http://localhost:5000",  # oos frontend
-        "http://192.168.100.14:5000",  # oos frontend (local network)
-        "http://127.0.0.1:7001",  # oos delivery microservice
-        "http://localhost:7001", 
-        "http://127.0.0.1:7002",  # oos notification microservice
-        "http://localhost:7002", 
-        "http://127.0.0.1:7003",  # oos notification microservice
-        "http://localhost:7003",  
-        "http://127.0.0.1:7004",  # oos ordering microservice
-        "http://localhost:7004", 
-        "http://127.0.0.1:7005",  # oos payment microservice
-        "http://localhost:7005", 
-        "http://127.0.0.1:7006",  # oos blockchain microservice
-        "http://localhost:7006",   
-        "http://127.0.0.1:7007",  # oos concerns microservice
-        "http://localhost:7007", 
-        "http://127.0.0.1:7008",  # oos track order microservice
-        "http://localhost:7008",
-        "http://127.0.0.1:7010",  # oos promotion microservice
-        "http://localhost:7010",
+        "http:///bleu-oos-rouge.vercel.app",  # oos frontend
+        "http:///bleu-oos-rouge.vercel.app",  # oos frontend (local network)
+        "http://delivery-service-6zhu.onrender.com",  # oos delivery microservice
+        "http://delivery-service-6zhu.onrender.com", 
+        "http://notification-service-vbs9.onrender.com",  # oos notification microservice
+        "http://notification-service-vbs9.onrender.com",   
+        "http://ordering-service-8e9d.onrender.com",  # oos ordering microservice
+        "http://ordering-service-8e9d.onrender.com", 
+        "http://payment-service-nzo0.onrender.com",  # oos payment microservice
+        "http://payment-service-nzo0.onrender.com", 
+        "http://blockchain-service-5l6b.onrender.com",  # oos blockchain microservice
+        "http://blockchain-service-5l6b.onrender.com",   
+        "http://concerns-service.onrender.com",  # oos concerns microservice
+        "http://concerns-service.onrender.com", 
+        "http://trackorder-service.onrender.com",  # oos track order microservice
+        "http://trackorder-service.onrender.com",
+        "http://promotion-service-qkxf.onrender.com",  # oos promotion microservice
+        "http://promotion-service-qkxf.onrender.com",
 
 
         # POS frontend and services
-        "http://localhost:4001",
-        "http://192.168.100.10:4001",
-        "http://localhost:9000",
-        "http://127.0.0.1:9000", 
-        "http://localhost:9001",
-        "http://127.0.0.1:9001", 
-        "http://localhost:9002",
-        "http://127.0.0.1:9002",  
+        "http://bleu-pos-tau.vercel.app",
+        "http://bleu-pos-tau.vercel.app",
+        "http://sales-services.onrender.com",
+        "http://sales-services.onrender.com", 
+        "http://sessionservices.onrender.com",
+        "http://sessionservices.onrender.com", 
+        "http://discountservices-sfvb.onrender.com",
+        "http://discountservices-sfvb.onrender.com",  
     ],
     allow_credentials=True,
     allow_methods=["*"],

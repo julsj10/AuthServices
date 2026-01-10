@@ -472,7 +472,7 @@ async def forgot_password(email: EmailStr, background_tasks: BackgroundTasks):
     reset_link_base = os.getenv('RESET_LINK_BASE')
     # Fallback if env var is missing or set to the placeholder
     if not reset_link_base or "your-frontend-domain" in reset_link_base:
-        reset_link_base = "http://localhost:4002/reset-password"
+        reset_link_base = "http://bleu-ums-zeta.vercel.app/reset-password"
         print(f"WARNING: RESET_LINK_BASE is invalid. Using default: {reset_link_base}")
 
     reset_link = f"{reset_link_base}?token={reset_token}&email={email}"

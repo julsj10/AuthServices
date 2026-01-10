@@ -143,7 +143,7 @@ def get_reset_password_email_template(reset_link: str, company_name: str = "Bleu
     <body>
         <div class="email-container">
             <div class="email-header">
-                <img src="http://localhost:3000/logo.jpg" alt="{company_name} Logo" class="logo">
+                <img src="http:///bleu-ims-beta.vercel.app/logo.jpg" alt="{company_name} Logo" class="logo">
                 <div class="company-name">{company_name}</div>
                 <p style="margin: 5px 0; font-size: 14px; opacity: 0.9;">Password Reset Request</p>
             </div>
