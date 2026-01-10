@@ -1,0 +1,536 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from pydantic import BaseModel
+from datetime import datetime, timedelta
+from jose import JWTError, jwt
+from passlib.context import CryptContext
+import aioodbc
+from database import get_db_connection  
+import os
+import uuid
+from fastapi import BackgroundTasks
+from email.message import EmailMessage
+from dotenv import load_dotenv
+from pydantic import EmailStr
+from typing import List
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
+from email_templates import get_reset_password_email_template
+
+load_dotenv()
+
+# jwt config
+SECRET_KEY = "15882913506880857248f72d1dbc38dd7d2f8f352786563ef5f23dc60987c632"
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
+
+router = APIRouter()
+
+# models
+class Token(BaseModel):
+    access_token: str
+    token_type: str
+
+class TokenData(BaseModel):
+    username: str | None = None
+
+class User(BaseModel):
+    userId: int | None = None
+    username: str
+    userRole: str
+    system: str
+    disabled: bool | None = None
+
+class UserInDB(User):
+    hashed_password: str
+    system: str
+
+class GoogleAuthRequest(BaseModel):
+    id_token: str
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    token: str
+    new_password: str
+
+# hash password
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/token")
+
+# email helper for forgor pass
+def send_reset_email(email_to: str, reset_link: str):
+    SMTP_SERVER = os.getenv("SMTP_SERVER")
+    SMTP_PORT = int(os.getenv("SMTP_PORT", 587))
+    SMTP_USERNAME = os.getenv("SMTP_USERNAME")
+    SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
+    EMAIL_FROM = os.getenv("EMAIL_FROM")
+
+    # Get the HTML email template
+    html_content = get_reset_password_email_template(reset_link, company_name="Bleu Bean Cafe")
+    
+    msg = EmailMessage()
+    msg['Subject'] = "Password Reset Request"
+    msg['From'] = EMAIL_FROM
+    msg['To'] = email_to
+    msg.set_content("Password Reset Request")
+    msg.add_alternative(html_content, subtype='html')
+
+    try:
+        import smtplib
+        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
+            server.starttls()
+            server.login(SMTP_USERNAME, SMTP_PASSWORD)
+            server.send_message(msg)
+            print(f"Email sent successfully to {email_to}")
+    except Exception as e:
+        print(f"Error sending email: {e}")
+
+# helper to get user from db
+async def get_users_from_db(username: str):
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute(
+        '''SELECT Username, UserPassword, UserRole, isDisabled, System FROM Users WHERE Username = ? AND isDisabled = 0''',
+        (username,)
+    )
+    user_rows = await cursor.fetchall()
+    await conn.close()
+
+    users = []
+    for row in user_rows:
+        if row[0] == username:
+            users.append(UserInDB(
+                username=row[0],
+                hashed_password=row[1],
+                userRole=row[2],
+                disabled=row[3] == 1,
+                system=row[4]
+            ))
+    return users
+
+# helper to check lockout status
+async def check_lockout(username: str):
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute('SELECT Attempts, IsLockedOut, LockoutUntil FROM FailedLogins WHERE Username = ?', (username,))
+    row = await cursor.fetchone()
+    await cursor.close()
+    await conn.close()
+    if not row:
+        return False, 0, None
+    attempts, is_locked, lockout_until = row
+    if is_locked and lockout_until and datetime.utcnow() < lockout_until:
+        return True, attempts, (lockout_until - datetime.utcnow()).total_seconds()
+    elif is_locked:
+        # unlock after lockout period
+        conn = await get_db_connection()
+        cursor = await conn.cursor()
+        await cursor.execute('UPDATE FailedLogins SET IsLockedOut=0, Attempts=0, LockoutUntil=NULL WHERE Username=?', (username,))
+        await conn.commit()
+        await cursor.close()
+        await conn.close()
+        return False, 0, None
+    return False, attempts, None
+
+# hash pass
+def get_password_hash(password: str):
+    return pwd_context.hash(password)
+
+# ensure admin exists on startup
+async def create_admin_user():
+    admin_user = await get_users_from_db('superadmin')
+    if not admin_user:
+        hashed_password = get_password_hash('superadmin123')
+        conn = await get_db_connection()
+        cursor = await conn.cursor()
+        try:
+            await cursor.execute(
+                '''INSERT INTO Users (UserPassword, Email, UserRole, isDisabled, System, Username, PhoneNumber, FirstName, MiddleName, LastName, Suffix) 
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                (hashed_password, 'superadmin@example.com', 'superadmin' ,  0,  'AUTH', 'superadmin', '', 'Super', '', 'Admin', '',)
+            )
+            await conn.commit()
+            print("Super Admin created.")
+        finally:
+            await cursor.close()
+            await conn.close()
+    else:
+        print("Super Admin already exists.")
+
+# run on startup
+@router.on_event("startup")
+async def on_startup():
+    await create_admin_user()
+
+# verify password
+def verify_password(plain_password, hashed_password):
+    return pwd_context.verify(plain_password, hashed_password)
+
+# authenticate user
+async def authenticate_user(username: str, password: str):
+    users = await get_users_from_db(username)
+    for user in users:
+        if verify_password(password, user.hashed_password):
+            return user
+    return None
+
+# create jwt token
+def create_access_token(data: dict, expires_delta: timedelta | None = None):
+    to_encode = data.copy()
+    expire = datetime.utcnow() + (expires_delta if expires_delta else timedelta(minutes=15))
+    to_encode.update({"exp": expire})
+    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+# get current user from token
+async def get_current_user(token: str = Depends(oauth2_scheme)):
+    credential_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"}
+    )
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        username: str = payload.get("sub")
+        if username is None:
+            raise credential_exception
+        token_data = TokenData(username=username)
+    except JWTError:
+        raise credential_exception
+
+    users = await get_users_from_db(token_data.username)
+    if not users:
+        raise credential_exception
+
+    return users[0]
+
+# validate active user
+async def get_current_active_user(current_user: UserInDB = Depends(get_current_user)):
+    if current_user.disabled:
+        raise HTTPException(status_code=400, detail="Inactive user")
+    return current_user
+
+# role-based access control
+def role_required(required_roles: List[str]):
+    async def role_checker(current_user: UserInDB = Depends(get_current_active_user)):
+        if current_user.userRole not in required_roles:
+            raise HTTPException(status_code=403, detail="Access denied")
+        return current_user
+    return role_checker
+
+# get current user info
+@router.get("/users/me")
+async def get_current_user_info(current_user: UserInDB = Depends(get_current_active_user)):
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute("""
+        SELECT UserID, FirstName, MiddleName, LastName, Suffix, PhoneNumber
+        FROM Users
+        WHERE Username = ?
+    """, (current_user.username,))
+    row = await cursor.fetchone()
+    await cursor.close()
+    await conn.close()
+
+    if row:
+        user_id, first, middle, last, suffix, phone = row
+        full_name = " ".join([part for part in [first, middle, last, suffix] if part and part.strip()])
+        if not full_name.strip():  # fallback if names are empty
+            full_name = current_user.username
+    else:
+        user_id, full_name, phone = None, current_user.username, None
+
+    return {
+        "userId": user_id,
+        "username": current_user.username,
+        "userRole": current_user.userRole,
+        "system": current_user.system,
+        "disabled": current_user.disabled,
+        "fullName": full_name,
+        "phone": phone
+    }
+
+# login endpoint — returns jwt token
+@router.post("/token", response_model=Token)
+async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
+    print("Attempting to authenticate user:", form_data.username)
+
+    # check lockout status
+    is_locked, attempts, remaining = await check_lockout(form_data.username)
+    if is_locked:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Account locked. Try again in {int(remaining)} seconds.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+    
+    user = await authenticate_user(form_data.username, form_data.password)
+    if not user:
+        print("Authentication failed for user:", form_data.username)
+        # log failed attempt
+        conn = await get_db_connection()
+        cursor = await conn.cursor()
+        await cursor.execute('SELECT Attempts FROM FailedLogins WHERE Username = ?', (form_data.username,))
+        row = await cursor.fetchone()
+        if not row:
+            await cursor.execute('INSERT INTO FailedLogins (Username, Attempts, LastAttempt) VALUES (?, ?, ?)',
+                                 (form_data.username, 1, datetime.utcnow()))
+        elif row[0] >= 4:
+            lockout_until = datetime.utcnow() + timedelta(minutes=15)
+            await cursor.execute('UPDATE FailedLogins SET Attempts=?, IsLockedOut=?, LockoutUntil=? WHERE Username=?',
+                                 (5, 1, lockout_until, form_data.username))
+            await cursor.execute('UPDATE Users SET isDisabled = 1 WHERE Username = ?', (form_data.username,))
+        else:
+            await cursor.execute('UPDATE FailedLogins SET Attempts=Attempts+1, LastAttempt=? WHERE Username=?',
+                                 (datetime.utcnow(), form_data.username))
+        await conn.commit()
+        await cursor.close()
+        await conn.close()
+    
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+    
+    # successful login resets failed attempts
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute('UPDATE FailedLogins SET Attempts=0, IsLockedOut=0, LockoutUntil=NULL WHERE Username=?', (form_data.username,))
+    await cursor.execute('UPDATE Users SET isDisabled = 0 WHERE Username = ?', (form_data.username,))
+    await conn.commit()
+    await cursor.close()
+    await conn.close()
+
+    # long expiration for cashiers
+    if user.userRole == "cashier":
+        access_token_expires = timedelta(days=365 * 10) 
+    else:
+        access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+
+    access_token = create_access_token(
+        data={"sub": user.username, "role": user.userRole, "system": user.system},
+        expires_delta=access_token_expires
+    )
+    
+    print("Authentication successful for:", user.username)
+    expire_time = datetime.utcnow() + access_token_expires
+    return {
+    "access_token": access_token,
+    "token_type": "bearer",
+    "expires_in": int(access_token_expires.total_seconds()),
+    "expires_at": expire_time.isoformat() + "Z"
+}
+
+
+@router.post("/google-login", response_model=Token)
+async def google_login(payload: GoogleAuthRequest):
+    try:
+        client_id = os.getenv("GOOGLE_CLIENT_ID")
+        print(f"Using GOOGLE_CLIENT_ID: {client_id}")
+        
+        idinfo = id_token.verify_oauth2_token(
+            payload.id_token,
+            google_requests.Request(),
+            client_id
+        )
+
+        email = idinfo.get("email")
+        first_name = idinfo.get("given_name", "")
+        last_name = idinfo.get("family_name", "")
+        username = email.split("@")[0]
+
+        if not email:
+            raise HTTPException(status_code=400, detail="Invalid Google token")
+        
+        print(f"Google login successful for email: {email}")
+
+    except ValueError as e:
+        print(f"Google token verification failed: {e}")
+        raise HTTPException(status_code=401, detail="Invalid Google token")
+    except Exception as e:
+        print(f"Unexpected error during Google login: {e}")
+        raise HTTPException(status_code=500, detail=f"Server error: {str(e)}")
+
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+
+    # 🔒 Check if email already exists (any AuthProvider)
+    await cursor.execute("""
+        SELECT Username, UserRole, System, isDisabled, AuthProvider
+        FROM Users
+        WHERE Email = ?
+    """, (email,))
+    existing_user = await cursor.fetchone()
+
+    if existing_user:
+        username_db, user_role, system, is_disabled, auth_provider = existing_user
+        
+        if is_disabled:
+            await cursor.close()
+            await conn.close()
+            raise HTTPException(
+                status_code=403,
+                detail="Account is disabled. Please contact support."
+            )
+        
+        # 🔗 Link account: Update AuthProvider to include Google
+        if auth_provider != 'google' and auth_provider != 'local,google':
+            # Update to allow Google login
+            await cursor.execute("""
+                UPDATE Users 
+                SET AuthProvider = 'local,google'
+                WHERE Email = ?
+            """, (email,))
+            await conn.commit()
+            print(f"Linked Google account to existing user: {username_db}")
+        
+        # Use existing account data
+        username = username_db
+        
+    else:
+        # 🆕 Auto-create new OOS user
+        # Generate a random password hash (Google users won't use it)
+        random_password = get_password_hash(str(uuid.uuid4()))
+        
+        await cursor.execute("""
+            INSERT INTO Users (
+                Email, UserRole, System, Username,
+                FirstName, LastName, isDisabled,
+                AuthProvider, CreatedAt, UserPassword,
+                PhoneNumber, MiddleName, Suffix,
+                StreetName, Barangay, City, Province, Region,
+                PostalCode, Landmark, Birthday, ProfileImage
+            )
+            VALUES (?, 'user', 'OOS', ?, ?, ?, 0, 'google', ?, ?, '', '', '', '', '', '', '', '', '', '', NULL, '')
+        """, (
+            email,
+            username,
+            first_name,
+            last_name,
+            datetime.utcnow(),
+            random_password
+        ))
+        await conn.commit()
+        print(f"Created new OOS user via Google: {username}")
+        
+        # Set defaults for new user
+        user_role = "user"
+        system = "OOS"
+
+    await cursor.close()
+    await conn.close()
+
+    # 🎫 Issue JWT (use existing account data if linked)
+    access_token = create_access_token(
+        data={
+            "sub": username,
+            "role": user_role,
+            "system": system
+        },
+        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    )
+
+    return {
+        "access_token": access_token,
+        "token_type": "bearer"
+    }
+
+
+# admin-only test endpoint
+@router.get("/superadmin-only", dependencies=[Depends(role_required(["superadmin"]))])
+async def admin_only_route():
+    return {"message": "This is restricted to super admin only"}
+
+# forgor password
+@router.post("/forgot-password")
+async def forgot_password(email: EmailStr, background_tasks: BackgroundTasks):
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute(
+        "SELECT Username FROM Users WHERE Email = ? AND isDisabled = 0",
+        (email,)
+    )
+    user = await cursor.fetchone()
+    if not user:
+        print(f"User not found for email: {email}")
+        await cursor.close()
+        await conn.close()
+        return {"message": "If this email is registered, a reset link has been sent."}
+
+    # generate token and store in DB 
+    reset_token = str(uuid.uuid4())
+    expires_at = datetime.utcnow() + timedelta(minutes=int(os.getenv("RESET_TOKEN_EXP_MINUTES", 15)))
+    await cursor.execute(
+        "INSERT INTO tokensReset (email, token, expires_at) VALUES (?, ?, ?)",
+        (email, reset_token, expires_at.strftime("%Y-%m-%d %H:%M:%S"))
+    )
+    await conn.commit()
+    await cursor.close()
+    await conn.close()
+
+    reset_link = f"{os.getenv('RESET_LINK_BASE')}?token={reset_token}&email={email}"
+    reset_link_base = os.getenv('RESET_LINK_BASE')
+    # Fallback if env var is missing or set to the placeholder
+    if not reset_link_base or "your-frontend-domain" in reset_link_base:
+        reset_link_base = "http://localhost:4002/reset-password"
+        print(f"WARNING: RESET_LINK_BASE is invalid. Using default: {reset_link_base}")
+
+    reset_link = f"{reset_link_base}?token={reset_token}&email={email}"
+    background_tasks.add_task(send_reset_email, email, reset_link)
+    return {"message": "If this email is registered, a reset link has been sent."}
+
+# reset password
+@router.post("/reset-password")
+async def reset_password(request: ResetPasswordRequest):
+    email = request.email
+    token = request.token
+    new_password = request.new_password
+
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute(
+        "SELECT expires_at FROM tokensReset WHERE email = ? AND token = ?",
+        (email, token)
+    )
+    row = await cursor.fetchone()
+    if not row:
+        await cursor.close()
+        await conn.close()
+        raise HTTPException(status_code=400, detail="Invalid or expired token.")
+
+    expires_at = row[0]
+    if isinstance(expires_at, str):
+        expires_at = datetime.strptime(expires_at, "%Y-%m-%d %H:%M:%S")
+    if datetime.utcnow() > expires_at:
+        await cursor.execute("DELETE FROM tokensReset WHERE email = ? AND token = ?", (email, token))
+        await conn.commit()
+        await cursor.close()
+        await conn.close()
+        raise HTTPException(status_code=400, detail="Token expired.")
+
+    # update pass
+    hashed_password = pwd_context.hash(new_password)
+    await cursor.execute(
+        "UPDATE Users SET UserPassword = ? WHERE Email = ? AND isDisabled = 0",
+        (hashed_password, email)
+    )
+    await cursor.execute("DELETE FROM tokensReset WHERE email = ?", (email,))
+    await conn.commit()
+    await cursor.close()
+    await conn.close()
+    return {"message": "Password has been reset successfully."}
+
+# lockout status check
+@router.get("/lockout-status")
+async def lockout_status(username: str):
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    await cursor.execute('SELECT Attempts, IsLockedOut, LockoutUntil FROM FailedLogins WHERE Username = ?', (username,))
+    row = await cursor.fetchone()
+    await cursor.close()
+    await conn.close()
+    if not row:
+        return {"failed_attempts": 0, "is_locked": False, "remaining_seconds": 0}
+    attempts, is_locked, lockout_until = row
+    remaining = int((lockout_until - datetime.utcnow()).total_seconds()) if is_locked and lockout_until else 0
+    return {"failed_attempts": attempts, "is_locked": bool(is_locked), "remaining_seconds": max(remaining, 0)}
