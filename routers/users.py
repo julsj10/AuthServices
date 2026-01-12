@@ -528,7 +528,7 @@ async def get_profile(current_user=Depends(get_current_active_user)):
             "postalCode": row[12],
             "landmark": row[13],
             "birthday": row[14],
-            "profileImage": f"http://authservices-npr8.onrender.com/uploads/profile_pictures/{row[15]}" if row[15] else None
+            "profileImage": f"https://authservices-npr8.onrender.com/uploads/profile_pictures/{row[15]}" if row[15] else None
         }
     finally:
         await cursor.close()
