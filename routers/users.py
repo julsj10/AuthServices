@@ -726,3 +726,27 @@ async def get_email(username: str, current_user=Depends(get_current_active_user)
     finally:
         await cursor.close()
         await conn.close()
+
+@router.get("/email/by-id")
+async def get_email_by_id(user_id: int, current_user=Depends(get_current_active_user)):
+    conn = await get_db_connection()
+    cursor = await conn.cursor()
+    try:
+        await cursor.execute("""
+            SELECT Email
+            FROM Users
+            WHERE UserID = ?
+        """, (user_id,))
+        row = await cursor.fetchone()
+
+        if not row:
+            raise HTTPException(status_code=404, detail="User email not found")
+
+        return {"email": f"{row[0]}"}
+
+    except Exception as e:
+        logger.error(f"Error fetching user email: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to retrieve email.")
+    finally:
+        await cursor.close()
+        await conn.close()
